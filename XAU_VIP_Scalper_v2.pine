@@ -85,7 +85,8 @@ inNY      = not na(time(timeframe.period, nyWindow, "Europe/London"))
 sessionOK = not useSession or inLondon or inNY
 bgcolor(shadeSession and useSession and sessionOK ? color.new(color.blue, 94) : na)
 
-newDay = ta.change(dayofyear(time, "Europe/London")) != 0
+dayKey = year(time, "Europe/London") * 10000 + month(time, "Europe/London") * 100 + dayofmonth(time, "Europe/London")
+newDay = dayKey != nz(dayKey[1], dayKey)
 var int sigToday   = 0
 var int rejected   = 0
 var int lastSigBar = -1000
@@ -150,20 +151,21 @@ if validNow
 // ═════════════════════════════════════════════════════════════
 var table hud = table.new(position.top_right, 2, 8, bgcolor=color.new(#0d1117, 10), border_color=color.new(color.gray, 60), border_width=1, frame_color=color.new(color.gray, 50), frame_width=1)
 
-hudRow(r, k, v, c, sz) =>
+hudRow(r, k, v, c) =>
     table.cell(hud, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
-    table.cell(hud, 1, r, v, text_color=c, text_size=sz, text_halign=text.align_right)
+    table.cell(hud, 1, r, v, text_color=c, text_size=size.small, text_halign=text.align_right)
 
 if showHud and barstate.islast
     table.cell(hud, 0, 0, "PROP RISK HUD", text_color=color.white, bgcolor=color.new(color.orange, 20), text_size=size.small)
     table.cell(hud, 1, 0, alertSymbol, text_color=color.white, bgcolor=color.new(color.orange, 20), text_size=size.small)
-    hudRow(1, "Account Size", "$" + str.tostring(accountBalance, "#,###"), color.white, size.small)
-    hudRow(2, "Risk / Trade", str.tostring(riskPercent, "0.00") + "%  ($" + str.tostring(dollarRisk, "#,###.00") + ")", color.white, size.small)
-    hudRow(3, "Latest Setup", lastDir, lastDir == "BUY" ? color.lime : lastDir == "SELL" ? color.red : color.gray, size.small)
-    hudRow(4, "Rec. Lot Size", na(lastLots) ? "-" : f2(lastLots) + " lots", color.yellow, size.normal)
-    hudRow(5, "Stop Distance", na(lastStop) ? "-" : "$" + f2(lastStop), color.white, size.small)
-    hudRow(6, "Signals Today", str.tostring(sigToday) + " / " + str.tostring(maxPerDay), sigToday >= maxPerDay ? color.orange : color.white, size.small)
-    hudRow(7, "Gate Rejects", str.tostring(rejected), rejected > 0 ? color.orange : color.gray, size.small)
+    hudRow(1, "Account Size", "$" + str.tostring(accountBalance, "#,###"), color.white)
+    hudRow(2, "Risk / Trade", str.tostring(riskPercent, "0.00") + "%  ($" + str.tostring(dollarRisk, "#,###.00") + ")", color.white)
+    hudRow(3, "Latest Setup", lastDir, lastDir == "BUY" ? color.lime : lastDir == "SELL" ? color.red : color.gray)
+    table.cell(hud, 0, 4, "Rec. Lot Size", text_color=color.silver, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, 4, na(lastLots) ? "-" : f2(lastLots) + " lots", text_color=color.yellow, text_size=size.normal, text_halign=text.align_right)
+    hudRow(5, "Stop Distance", na(lastStop) ? "-" : "$" + f2(lastStop), color.white)
+    hudRow(6, "Signals Today", str.tostring(sigToday) + " / " + str.tostring(maxPerDay), sigToday >= maxPerDay ? color.orange : color.white)
+    hudRow(7, "Gate Rejects", str.tostring(rejected), rejected > 0 ? color.orange : color.gray)
 
 // ═════════════════════════════════════════════════════════════
 // ALERT CONDITIONS (static text, for the classic alert dialog)
