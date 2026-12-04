@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XAU/USD Prop Firm Challenge Simulator</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{background:#0a0c0f;color:#e5e7eb;font-family:"Helvetica Neue",Arial,system-ui,sans-serif;font-variant-numeric:tabular-nums}
+input[type=range]{accent-color:#d4a53a}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+const {useState,useMemo}=React;
+const html=htm.bind((t,p,...c)=>{if(p&&p.class){p={...p,className:p.class};delete p.class}return React.createElement(t,p,...c)});
+const fmt=(n,d=0)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const usd=n=>(n<0?'-':'')+'$'+fmt(Math.abs(n));
+const rng=s=>{let a=s>>>0;return()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}};
+const DEF={acct:100000,target:8,daily:5,dd:10,trail:false,cons:true,share:35,cap:false,risk:0.5,win:42,rr:2.5,stop:3.5,maxT:2,n:100};
+
+function sim(P,rand){
+ const A=P.acct,risk=A*P.risk/100,tgt=A*P.target/100,dl=A*P.daily/100,dd=A*P.dd/100;
+ const capAmt=P.cons&&P.cap?P.share/100*tgt:Infinity;
+ let eq=A,peak=A,fl=A-dd,dayP=0,tid=0,day=1,st=0,ms=0,best=0,stdT=null,stdD=null;
+ const E=[A],F=[fl],o={status:'open'};
+ for(let i=1;i<=P.n;i++){
+  const w=rand()<P.win/100,p=w?risk*P.rr:-risk;
+  eq+=p;dayP+=p;tid++;st=w?0:st+1;ms=Math.max(ms,st);
+  E.push(eq);F.push(fl);
+  if(dayP<=-dl+1e-9){o.status='daily';o.T=i;o.D=day;break}
+  if(eq<=fl+1e-9){o.status='dd';o.T=i;o.D=day;break}
+  if(eq>=A+tgt-1e-9){
+   if(stdT===null){stdT=i;stdD=day}
+   const bd=Math.max(best,dayP);
+   if(!P.cons||bd<=P.share/100*(eq-A)){o.status='pass';o.T=i;o.D=day;break}
+  }
+  if(tid>=P.maxT||dayP>=capAmt){best=Math.max(best,dayP);peak=Math.max(peak,eq);fl=P.trail?Math.min(A,peak-dd):A-dd;day++;tid=0;dayP=0}
+ }
+ return{...o,E,F,stdT,stdD,ms,eq,days:day,best:Math.max(best,dayP),net:eq-A};
+}
+function monte(P,seed){
+ const N=500;let pa=0,da=0,dd=0,op=0,sN=0,sT=0,sD=0,aT=0,aD=0,ws=0;const paths=[];
+ for(let k=0;k<N;k++){
+  const r=sim(P,rng(seed*100003+k));
+  if(r.status==='pass'){pa++;aT+=r.T;aD+=r.D}else if(r.status==='daily')da++;else if(r.status==='dd')dd++;else op++;
+  if(r.stdT!==null){sN++;sT+=r.stdT;sD+=r.stdD}
+  ws=Math.max(ws,r.ms);if(k<40)paths.push(r);
+ }
+ return{N,pass:pa/N*100,daily:da/N*100,dd:dd/N*100,open:op/N*100,std:sN/N*100,sT:sN?sT/sN:null,sD:sN?sD/sN:null,aT:pa?aT/pa:null,aD:pa?aD/pa:null,ws,paths};
+}
+
+const Slider=({label,v,set,min,max,step=1,suf='',dec=0})=>html`<label class="block"><div class="flex justify-between text-xs text-zinc-400 mb-1"><span>${label}</span><span class="text-amber-300">${v.toFixed(dec)}${suf}</span></div><input type="range" class="w-full" min=${min} max=${max} step=${step} value=${v} onInput=${e=>set(+e.target.value)}/></label>`;
+const Toggle=({label,on,set,sub})=>html`<button type="button" role="switch" aria-checked=${on} onClick=${()=>set(!on)} class="flex w-full items-center justify-between gap-3 text-left"><span class="text-sm text-zinc-200">${label}${sub&&html`<span class="block text-xs text-zinc-500">${sub}</span>`}</span><span class=${'relative h-5 w-9 shrink-0 rounded-full transition '+(on?'bg-amber-500':'bg-zinc-700')}><span class=${'absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all '+(on?'left-[18px]':'left-0.5')}></span></span></button>`;
+const Panel=({title,children,cls=''})=>html`<section class=${'rounded-lg border border-zinc-800 bg-[#111418] p-4 '+cls}>${title&&html`<h2 class="mb-3 text-sm font-semibold text-zinc-300">${title}</h2>`}${children}</section>`;
+const Stat=({t,v,s,c='text-zinc-100'})=>html`<div class="rounded-lg border border-zinc-800 bg-[#111418] p-3"><div class="text-xs text-zinc-500">${t}</div><div class=${'mt-1 text-2xl font-semibold '+c}>${v}</div><div class="mt-0.5 text-xs text-zinc-500">${s}</div></div>`;
+
+function Chart({P,run,paths}){
+ const W=900,H=380,L=62,R=14,T=14,B=28,[hv,setHv]=useState(null);
+ const A=P.acct,tgt=A*(1+P.target/100);
+ const lo0=Math.min(...run.F,...run.E),hi0=Math.max(tgt,...run.E),pad=(hi0-lo0)*.06,lo=lo0-pad,hi=hi0+pad;
+ const x=i=>L+i/P.n*(W-L-R),y=v=>T+(hi-v)/(hi-lo)*(H-T-B);
+ const d=a=>a.map((v,i)=>(i?'L':'M')+x(i).toFixed(1)+','+y(v).toFixed(1)).join('');
+ const ys=[0,1,2,3,4].map(k=>lo+(hi-lo)*k/4),xs=[0,1,2,3,4].map(k=>Math.round(P.n*k/4));
+ const col={pass:'#34d399',daily:'#f87171',dd:'#f87171',open:'#94a3b8'};
+ const mv=e=>{const r=e.currentTarget.getBoundingClientRect(),px=(e.clientX-r.left)*W/r.width;setHv(Math.max(0,Math.min(run.E.length-1,Math.round((px-L)/(W-L-R)*P.n))))};
+ return html`<svg viewBox="0 0 ${W} ${H}" class="w-full h-auto select-none" onMouseMove=${mv} onMouseLeave=${()=>setHv(null)} role="img" aria-label="Equity curves">
+  <defs><clipPath id="clip"><rect x=${L} y=${T} width=${W-L-R} height=${H-T-B}/></clipPath></defs>
+  ${ys.map(v=>html`<g key=${v}><line x1=${L} x2=${W-R} y1=${y(v)} y2=${y(v)} stroke="#1f242b"/><text x=${L-8} y=${y(v)+4} textAnchor="end" fontSize="11" fill="#6b7280">${'$'+fmt(v/1000,1)+'k'}</text></g>`)}
+  ${xs.map(i=>html`<text key=${i} x=${x(i)} y=${H-8} textAnchor="middle" fontSize="11" fill="#6b7280">${i}</text>`)}
+  <g clipPath="url(#clip)">${paths.map((r,k)=>html`<path key=${k} d=${d(r.E)} fill="none" stroke=${col[r.status]} strokeOpacity="0.16" strokeWidth="1"/>`)}
+   <line x1=${L} x2=${W-R} y1=${y(tgt)} y2=${y(tgt)} stroke="#34d399" strokeDasharray="6 4" strokeWidth="1.5"/>
+   <line x1=${L} x2=${W-R} y1=${y(A)} y2=${y(A)} stroke="#9ca3af" strokeDasharray="2 4"/>
+   <path d=${d(run.F)} fill="none" stroke="#ef4444" strokeDasharray="6 4" strokeWidth="1.5"/>
+   <path d=${d(run.E)} fill="none" stroke="#d4a53a" strokeWidth="2.5" strokeLinejoin="round"/></g>
+  <text x=${W-R-4} y=${y(tgt)-6} textAnchor="end" fontSize="11" fill="#34d399">Profit target ${usd(tgt)}</text>
+  <text x=${W-R-4} y=${y(A)-6} textAnchor="end" fontSize="11" fill="#9ca3af">Starting balance</text>
+  <text x=${W-R-4} y=${y(run.F[run.F.length-1])+14} textAnchor="end" fontSize="11" fill="#ef4444">Max drawdown floor ${usd(run.F[run.F.length-1])}</text>
+  ${hv!==null&&html`<g><line x1=${x(hv)} x2=${x(hv)} y1=${T} y2=${H-B} stroke="#d4a53a" strokeOpacity=".4"/><circle cx=${x(hv)} cy=${y(run.E[hv])} r="4" fill="#d4a53a"/><text x=${Math.min(x(hv)+8,W-190)} y=${T+14} fontSize="12" fill="#e5e7eb">${'Trade '+hv+': '+usd(run.E[hv])}</text></g>`}
+ </svg>`;
+}
+
+const R3=P=>[1,1.75,P.rr],cl=s=>s.replace(/(\d),(\d{3})/g,'$1$2'),f2=n=>Number(n).toFixed(2),prox=s=>s.dir==='BUY'?s.hi:s.lo;
+function parseSig(raw){
+ const t=cl(raw),g=r=>{const m=t.match(r);return m?m[1]:null},N='(\\d+(?:\\.\\d+)?)';
+ const e=t.match(new RegExp('entry\\s*[:=]?\\s*'+N+'(?:\\s*(?:-|–|to)\\s*'+N+')?','i')),v=e?[+e[1],e[2]?+e[2]:+e[1]]:[];
+ return{asset:g(/asset\s*[:=]\s*([A-Za-z0-9._\/]+)/i)||g(/\b(XAU\/?USD|GOLD)\b/i),dir:(g(/direction\s*[:=]\s*(buy|sell)/i)||g(/\b(buy|sell)\b/i)||'').toUpperCase(),lo:e?Math.min(...v):null,hi:e?Math.max(...v):null,sl:+g(new RegExp('(?:stop\\s*loss|\\bsl)\\s*[:=]?\\s*'+N,'i'))||null,tp:[1,2,3].map(k=>+g(new RegExp('(?:take\\s*profit|tp)\\s*'+k+'\\s*[:=]?\\s*'+N,'i'))||null)};
+}
+function check(s){
+ const E=[],W=[];
+ if(!s.asset)E.push('Asset missing');
+ if(!s.dir)E.push('Direction missing (BUY or SELL)');
+ if(s.lo===null)E.push('Entry missing');
+ if(!s.sl)E.push('Stop loss missing');
+ s.tp.forEach((v,i)=>!v&&W.push('TP'+(i+1)+' missing'));
+ if(s.dir&&s.lo!==null&&s.sl){
+  const b=s.dir==='BUY',p=prox(s),t=s.tp.filter(Boolean);
+  if(b?s.sl>=s.lo:s.sl<=s.hi)E.push('Stop loss is on the wrong side of the entry range for a '+s.dir+'. Confirm direction manually.');
+  if(t.some((v,i)=>(b?v<=p:v>=p)||(i&&(b?v<=t[i-1]:v>=t[i-1]))))E.push('Take profits must move away from entry in order, TP1 to TP3.');
+ }
+ return{E,W};
+}
+function improve(P,s){
+ const fix=[],o={...s,tp:[...s.tp]};
+ if(!o.asset){o.asset='XAUUSD';fix.push('Asset set to XAUUSD')}
+ if(o.dir&&o.lo!==null&&!o.sl){const p=prox(o);o.sl=+(o.dir==='BUY'?p-P.stop:p+P.stop).toFixed(2);fix.push('Stop loss proposed at the average stop of '+usd(P.stop)+' ('+f2(o.sl)+'). Review before sending.')}
+ if(o.dir&&o.lo!==null&&o.sl&&o.tp.some(v=>!v)){const p=prox(o),r=Math.abs(p-o.sl),d=o.dir==='BUY'?1:-1;o.tp=o.tp.map((v,i)=>v||+(p+d*r*R3(P)[i]).toFixed(2));fix.push('Missing take profits filled at '+R3(P).map(x=>x.toFixed(2)+'R').join(', '))}
+ return{o,fix};
+}
+const lotsFor=(P,s)=>Math.max(0.01,Math.floor(P.acct*P.risk/100/(Math.abs(prox(s)-s.sl)*100)*100)/100);
+const riskNote=P=>'Risk '+P.risk.toFixed(2)+'% per trade ('+usd(P.acct*P.risk/100)+'). Secure profit at TP1. Skip if TP1 trades before entry fills.';
+const fmtSig=(P,s)=>['Asset: '+s.asset,'Direction: '+s.dir,'Entry: '+f2(s.lo)+' - '+f2(s.hi),'Stop Loss: '+f2(s.sl),'Take Profit 1: '+f2(s.tp[0]),'Take Profit 2: '+f2(s.tp[1]),'Take Profit 3: '+f2(s.tp[2]),'Risk Note: '+riskNote(P)].join('\n');
+const mkSig=(P,side,e,z)=>{const b=side==='BUY';return improve(P,{asset:'XAUUSD',dir:side,lo:+(b?e-z:e).toFixed(2),hi:+(b?e:e+z).toFixed(2),sl:+(b?e-P.stop:e+P.stop).toFixed(2),tp:[null,null,null]}).o};
+const PIPE=[
+ ['1. Telegram intake','Sender and chat allowlist. Dedupe by update_id and signal ID. Persist offset only after processing.','Poison update goes to a dead-letter file; the offset still advances.','Admin chat: update held, not parsed.'],
+ ['2. Claude parse','Claude returns strict JSON only. Code re-validates fields and geometry; Claude never decides a missing SL.','Fall back to the regex parser. Still invalid: reject.','Admin chat: list of missing fields.'],
+ ['3. Risk gate','Stop within min and max dollars, lots between 0.01 and cap, daily signal cap, session window, drawdown guard.','Block, or cut size. Never widen a stop.','Admin chat: blocked, with the rule that fired.'],
+ ['4. MT4/MT5 execution','Idempotent order: magic number plus signal ID in the comment. Check for an existing ticket before sending.','Backoff. On timeout reconcile open orders before any retry.','Admin chat: order state unknown, no resend.'],
+ ['5. Telegram delivery','Message at most 4096 chars. On 429 sleep the stated retry_after, then retry. Edit instead of resending.','Queue with jittered retry; stop after N attempts and log.','On HTML parse error 400 resend as plain text.']
+];
+const TESTS=['Same update_id delivered twice produces one order','Malformed number such as 2,345.1O is rejected, never guessed','SELL with SL below the entry range is blocked by the geometry check','429 with retry_after: sleep the stated seconds, retry, no duplicate message','Parser exception on one update is dead-lettered and the next update still runs','MT5 timeout with no ticket: reconcile by signal ID before retrying'];
+const Copy=({text})=>{const[k,setK]=useState('Copy');const go=async()=>{try{await navigator.clipboard.writeText(text);setK('Copied')}catch(e){setK('Select text to copy')}setTimeout(()=>setK('Copy'),1600)};return html`<button onClick=${go} class="rounded border border-zinc-700 px-2 py-0.5 text-xs text-zinc-300 hover:border-amber-500">${k}</button>`};
+const Code=({title,text})=>html`<div><div class="mb-1 flex items-center justify-between"><span class="text-xs text-zinc-400">${title}</span><${Copy} text=${text}/></div><textarea readOnly rows=${Math.min(14,text.split('\n').length+1)} value=${text} class="w-full resize-y rounded-md border border-zinc-800 bg-[#0a0c0f] p-2 font-mono text-xs text-zinc-200"></textarea></div>`;
+const Chip=({ok,t})=>html`<span class=${'rounded px-2 py-0.5 text-xs '+(ok?'bg-emerald-500/15 text-emerald-300':'bg-red-500/15 text-red-300')}>${t}</span>`;
+const inp='mt-1 block w-24 rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-sm text-zinc-100',btn='rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-200 hover:border-amber-500';
+
+function Studio({P}){
+ const [ent,setEnt]=useState(2345.1),[zone,setZone]=useState(0.9);
+ const [txt,setTxt]=useState(()=>fmtSig(P,mkSig(P,'BUY',2345.1,0.9)));
+ const gen=sd=>setTxt(fmtSig(P,mkSig(P,sd,ent,zone)));
+ const r=useMemo(()=>{
+  const s=parseSig(txt),{o,fix}=improve(P,s),b=check(o),ok=!b.E.length,norm=ok?fmtSig(P,o):'';
+  const rt=ok&&(()=>{const q=parseSig(norm);return q.asset===o.asset&&q.dir===o.dir&&[q.lo-o.lo,q.hi-o.hi,q.sl-o.sl,...q.tp.map((v,i)=>v-o.tp[i])].every(d=>Math.abs(d)<.005)})();
+  return{fix,b,ok,o,norm,rt};
+ },[txt,P]);
+ const o=r.o;
+ const tg=r.ok&&{chat_id:'@your_vip_channel',parse_mode:'HTML',link_preview_options:{is_disabled:true},text:'<b>VIP SIGNAL | '+o.asset+' '+o.dir+'</b>\n<pre>'+[['Entry',f2(o.lo)+' - '+f2(o.hi)],['SL',f2(o.sl)],['TP1',f2(o.tp[0])],['TP2',f2(o.tp[1])],['TP3',f2(o.tp[2])],['Lots',lotsFor(P,o).toFixed(2)]].map(([k,v])=>k.padEnd(6)+v).join('\n')+'</pre>\n<i>'+riskNote(P)+'</i>'};
+ const poll=r.ok&&{chat_id:'@your_vip_channel',question:(o.asset+' '+o.dir+' '+f2(prox(o))+': what is your action?').slice(0,300),options:['Entered full size','Entered half size','Waiting for fill','Skipped','Closed at TP1'],is_anonymous:true,description:('Signal preview\n'+r.norm.split('\n').slice(0,7).join('\n')).slice(0,1024)};
+ return html`<${Panel} title="VIP signal studio: generate, validate, deliver">
+  <div class="grid gap-4 lg:grid-cols-2">
+   <div class="space-y-2">
+    <div class="flex flex-wrap items-end gap-2 text-xs text-zinc-400"><label>Entry price<input type="number" step="0.05" value=${ent} onInput=${e=>setEnt(+e.target.value||0)} class=${inp}/></label><label>Zone width (USD)<input type="number" step="0.1" value=${zone} onInput=${e=>setZone(+e.target.value||0)} class=${inp}/></label><button onClick=${()=>gen('BUY')} class=${btn}>Generate BUY</button><button onClick=${()=>gen('SELL')} class=${btn}>Generate SELL</button></div>
+    <textarea value=${txt} onInput=${e=>setTxt(e.target.value)} rows="9" aria-label="Signal text" class="w-full rounded-md border border-zinc-700 bg-[#0a0c0f] p-2 font-mono text-xs text-zinc-100"></textarea>
+    <p class="text-xs text-zinc-500">Generated signals use your current stop distance and risk. You can also paste any signal: the validator checks fields and geometry, fills missing TPs at 1R, 1.75R and ${P.rr.toFixed(1)}R, and rewrites it in the fixed VIP format.</p>
+   </div>
+   <div class="space-y-2">
+    <div class="flex flex-wrap items-center gap-2"><${Chip} ok=${r.ok} t=${r.ok?'Valid signal':'Invalid signal'}/>${r.ok&&html`<${Chip} ok=${r.rt} t=${r.rt?'Round-trip parse OK':'Round-trip parse failed'}/>`}${r.ok&&html`<span class="text-sm text-amber-300">${'Lot size '+lotsFor(P,o).toFixed(2)+' · stop '+usd(Math.abs(prox(o)-o.sl))}</span>`}</div>
+    <ul class="space-y-1 text-sm">${r.b.E.map((t,i)=>html`<li key=${'e'+i} class="text-red-300">${'Blocking: '+t}</li>`)}${r.fix.map((t,i)=>html`<li key=${'f'+i} class="text-sky-300">${'Fixed: '+t}</li>`)}${r.ok&&!r.fix.length&&html`<li class="text-emerald-300">All fields present and ordered correctly.</li>`}</ul>
+    ${r.ok&&html`<${Code} title="Normalized VIP signal" text=${r.norm}/>`}
+   </div>
+  </div>
+  ${r.ok&&html`<div class="mt-4 grid gap-4 lg:grid-cols-2">
+   <div class="space-y-2"><div class="flex flex-wrap gap-2"><${Chip} ok=${tg.text.length<=4096} t=${'sendMessage '+tg.text.length+' / 4096 chars'}/></div><${Code} title="Telegram sendMessage payload" text=${JSON.stringify(tg,null,1)}/></div>
+   <div class="space-y-2"><div class="flex flex-wrap gap-2"><${Chip} ok=${poll.question.length<=300} t=${'question '+poll.question.length+' / 300'}/><${Chip} ok=${poll.options.length>=2&&poll.options.length<=12} t=${poll.options.length+' options (max 12)'}/><${Chip} ok=${poll.description.length<=1024} t=${'description '+poll.description.length+' / 1024'}/></div><${Code} title="Telegram sendPoll payload" text=${JSON.stringify(poll,null,1)}/></div>
+  </div>`}
+  <div class="mt-5 overflow-x-auto"><h3 class="mb-2 text-sm font-semibold text-zinc-300">Fail-safe pipeline: Telegram to Claude to MT4/MT5</h3><table class="w-full min-w-[720px] text-left text-xs"><thead><tr class="border-b border-zinc-800 text-zinc-500"><th class="py-2 pr-3 font-normal">Stage</th><th class="pr-3 font-normal">Validation rule</th><th class="pr-3 font-normal">Failure handling</th><th class="font-normal">Fallback message</th></tr></thead><tbody>${PIPE.map(p=>html`<tr key=${p[0]} class="border-b border-zinc-900 align-top text-zinc-300"><td class="py-2 pr-3 text-amber-300">${p[0]}</td><td class="pr-3">${p[1]}</td><td class="pr-3">${p[2]}</td><td>${p[3]}</td></tr>`)}</tbody></table></div>
+  <div class="mt-4"><h3 class="mb-2 text-sm font-semibold text-zinc-300">Verification tests to run in Claude Code</h3><ul class="grid gap-1 text-xs text-zinc-400 sm:grid-cols-2">${TESTS.map(t=>html`<li key=${t}>${'• '+t}</li>`)}</ul></div>
+  <p class="mt-4 text-xs text-zinc-500">Message payloads use sendMessage with HTML parse mode, which is stable across Bot API versions. The 12-option and 1024-character poll description limits come from a community-maintained check against Bot API 10.3, so confirm them on core.telegram.org before shipping.</p>
+ <//>`;
+}
+
+function App(){
+ const [P,setP]=useState(DEF),[s1,setS1]=useState(7),[s2,setS2]=useState(1);
+ const u=k=>v=>setP(p=>({...p,[k]:v}));
+ const run=useMemo(()=>sim(P,rng(s1)),[P,s1]);
+ const Pd=React.useDeferredValue(P);
+ const mc=useMemo(()=>monte(Pd,s2),[Pd,s2]);
+ const risk$=P.acct*P.risk/100,dl=P.acct*P.daily/100,ddA=P.acct*P.dd/100;
+ const lotsOf=s=>Math.max(0.01,Math.floor(risk$/(s*100)*100)/100);
+ const nD=Math.ceil(dl/risk$-1e-9),nM=Math.ceil(ddA/risk$-1e-9);
+ const ev=P.win/100*P.rr-(1-P.win/100),be=100/(1+P.rr);
+ const ok=run.status==='pass';
+ const why={pass:'Target hit on trade '+run.T+' (day '+run.D+'). Final equity '+usd(run.eq)+'.',daily:'Daily loss limit breached on trade '+run.T+' (day '+run.D+'). Day loss reached '+usd(dl)+'.',dd:'Max drawdown floor hit on trade '+run.T+' (day '+run.D+'). Equity fell to '+usd(run.eq)+'.',open:'Target not reached within '+P.n+' trades. Final equity '+usd(run.eq)+'.'}[run.status];
+ const extra=[];
+ if(run.stdT!==null&&run.status!=='pass')extra.push('Raw target was touched on trade '+run.stdT+', but the consistency rule blocked the pass (best day was '+fmt(run.best/Math.max(run.net,1)*100)+'% of net profit).');
+ if(ok&&P.cons&&run.stdT!==run.T)extra.push('Raw target reached on trade '+run.stdT+' (day '+run.stdD+'). The consistency rule added '+(run.T-run.stdT)+' trades.');
+ const pc=mc.pass>=60?'text-emerald-400':mc.pass>=35?'text-amber-300':'text-red-400';
+ const days=(a,b)=>a===null?'n/a':fmt(a,1)+' / '+fmt(b,1);
+ return html`<div class="mx-auto max-w-[1280px] p-4 sm:p-6">
+  <header class="mb-5"><h1 class="text-2xl font-semibold text-zinc-100">XAU/USD prop firm simulator and VIP signal studio</h1><p class="mt-1 max-w-[70ch] text-sm text-zinc-400">Stress-test the sweep + FVG edge against evaluation rules, then turn setups into validated, Telegram-ready VIP signals. Everything recomputes live.</p></header>
+  <div class="grid gap-5 lg:grid-cols-[340px_1fr]">
+   <div class="space-y-4">
+    <${Panel} title="Account and prop rules">
+     <div class="mb-3 grid grid-cols-4 gap-2">${[25000,50000,100000,200000].map(v=>html`<button key=${v} onClick=${()=>u('acct')(v)} class=${'rounded-md border px-1 py-1.5 text-sm '+(P.acct===v?'border-amber-500 bg-amber-500/15 text-amber-300':'border-zinc-700 text-zinc-300 hover:border-zinc-500')}>${'$'+v/1000+'k'}</button>`)}</div>
+     <label class="mb-4 block text-xs text-zinc-400">Custom account size ($)<input type="number" min="1000" step="1000" key=${P.acct} defaultValue=${P.acct} onBlur=${e=>{const v=+e.target.value;v>=1000&&u('acct')(v)}} onKeyDown=${e=>e.key==='Enter'&&e.target.blur()} class="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-100"/></label>
+     <div class="space-y-3"><${Slider} label="Profit target" v=${P.target} set=${u('target')} min=${3} max=${15} step=${0.5} suf="%" dec=${1}/><${Slider} label="Daily loss limit" v=${P.daily} set=${u('daily')} min=${2} max=${10} step=${0.5} suf="%" dec=${1}/><${Slider} label="Max overall drawdown" v=${P.dd} set=${u('dd')} min=${4} max=${20} step=${0.5} suf="%" dec=${1}/></div>
+     <div class="mt-4 grid grid-cols-2 gap-2 text-sm">${[['Static balance',false],['Trailing end-of-day',true]].map(([l,v])=>html`<button key=${l} onClick=${()=>u('trail')(v)} class=${'rounded-md border px-2 py-1.5 '+(P.trail===v?'border-amber-500 bg-amber-500/15 text-amber-300':'border-zinc-700 text-zinc-300')}>${l}</button>`)}</div>
+    <//>
+    <${Panel} title="Consistency rule">
+     <${Toggle} label="Enable consistency rule" on=${P.cons} set=${u('cons')} sub="No single day may exceed the share of net profit"/>
+     <div class=${'mt-3 space-y-3 '+(P.cons?'':'opacity-40 pointer-events-none')}><${Slider} label="Max single-day profit share" v=${P.share} set=${u('share')} min=${20} max=${50} suf="%"/><${Toggle} label="Cap daily profit" on=${P.cap} set=${u('cap')} sub="Stop trading for the day at share × profit target"/></div>
+    <//>
+    <${Panel} title="Strategy and sizing">
+     <div class="space-y-3"><${Slider} label="Risk per trade" v=${P.risk} set=${u('risk')} min=${0.1} max=${2} step=${0.05} suf="%" dec=${2}/><${Slider} label="Win rate" v=${P.win} set=${u('win')} min=${20} max=${70} suf="%"/><${Slider} label="Risk:reward ratio" v=${P.rr} set=${u('rr')} min=${1} max=${5} step=${0.1} suf="R" dec=${1}/><${Slider} label="Average stop distance" v=${P.stop} set=${u('stop')} min=${1} max=${10} step=${0.25} suf=" USD" dec=${2}/><${Slider} label="Max trades per day" v=${P.maxT} set=${u('maxT')} min=${1} max=${6}/><${Slider} label="Trades to simulate" v=${P.n} set=${u('n')} min=${50} max=${300} step=${10}/></div>
+     <div class="mt-4 grid gap-2"><button onClick=${()=>setS1(s=>s+1)} class="rounded-md bg-amber-500 px-3 py-2 text-sm font-semibold text-black hover:bg-amber-400">Run new single simulation</button><button onClick=${()=>setS2(s=>s+1)} class="rounded-md border border-amber-500 px-3 py-2 text-sm font-semibold text-amber-300 hover:bg-amber-500/10">Run 500-trial Monte Carlo stress test</button></div>
+    <//>
+   </div>
+   <div class="min-w-0 space-y-4">
+    <${Panel} title="Gold lot size and survival">
+     <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <${Stat} t="Lot size (XAU/USD)" v=${lotsOf(P.stop).toFixed(2)} s=${usd(risk$)+' ÷ ('+P.stop.toFixed(2)+' × 100), rounded down'} c="text-amber-300"/>
+      <${Stat} t="Dollar risk per trade" v=${usd(risk$)} s=${P.risk.toFixed(2)+'% of '+usd(P.acct)} c="text-red-300"/>
+      <${Stat} t="Reward per win" v=${usd(risk$*P.rr)} s=${P.rr.toFixed(1)+'R · break-even win rate '+fmt(be,1)+'%'} c="text-emerald-300"/>
+      <${Stat} t="Expectancy per trade" v=${(ev>=0?'+':'')+ev.toFixed(2)+'R'} s=${usd(ev*risk$)+' per trade'} c=${ev>=0?'text-emerald-300':'text-red-300'}/>
+     </div>
+     <div class="mt-3 grid gap-3 sm:grid-cols-2">
+      <div class="rounded-lg border border-zinc-800 p-3 text-sm"><span class="text-zinc-500">Consecutive losses to breach daily limit</span><div class="mt-1 text-xl font-semibold text-zinc-100">${nD}${nD>P.maxT&&html`<span class="ml-2 text-xs font-normal text-zinc-500">not reachable at ${P.maxT} trades/day</span>`}</div></div>
+      <div class="rounded-lg border border-zinc-800 p-3 text-sm"><span class="text-zinc-500">Consecutive losses to breach max drawdown</span><div class="mt-1 text-xl font-semibold text-zinc-100">${nM}<span class="ml-2 text-xs font-normal text-zinc-500">${P.trail?'trailing floor tightens after green days':'static floor'}</span></div></div>
+     </div>
+     <div class="mt-3 overflow-x-auto"><table class="w-full min-w-[420px] text-sm"><thead><tr class="border-b border-zinc-800 text-left text-xs text-zinc-500"><th class="py-2 font-normal">Gold stop</th><th class="font-normal">Lot size</th><th class="font-normal">Risk</th><th class="font-normal">Reward at ${P.rr.toFixed(1)}R</th></tr></thead><tbody>${[2,3.5,5].map(s=>html`<tr key=${s} class=${'border-b border-zinc-900 '+(s===P.stop?'text-amber-300':'text-zinc-300')}><td class="py-2">${'$'+s.toFixed(2)}</td><td>${lotsOf(s).toFixed(2)}</td><td>${usd(risk$)}</td><td>${usd(risk$*P.rr)}</td></tr>`)}</tbody></table></div>
+    <//>
+    <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+     <${Stat} t="Pass probability" v=${fmt(mc.pass,1)+'%'} s=${'raw target only: '+fmt(mc.std,1)+'% · unfinished '+fmt(mc.open,1)+'%'} c=${pc}/>
+     <${Stat} t="Daily loss breach" v=${fmt(mc.daily,1)+'%'} s="of 500 trials" c="text-red-300"/>
+     <${Stat} t="Max drawdown breach" v=${fmt(mc.dd,1)+'%'} s="of 500 trials" c="text-red-300"/>
+     <${Stat} t="Avg trades to pass" v=${mc.aT===null?'n/a':fmt(mc.aT,0)} s=${mc.sT===null?'':'standard '+fmt(mc.sT,0)+' · adjusted '+(mc.aT===null?'n/a':fmt(mc.aT,0))}/>
+     <${Stat} t="Worst losing streak" v=${mc.ws} s=${'avg days to pass (std / adj): '+days(mc.sD,mc.aD)} c="text-amber-300"/>
+    </div>
+    <${Panel} title="Equity curves: active run vs 40 Monte Carlo paths">
+     <div class="mb-3 flex flex-wrap items-start gap-3"><span class=${'rounded-md px-3 py-1 text-sm font-bold '+(ok?'bg-emerald-500/20 text-emerald-300':'bg-red-500/20 text-red-300')}>${ok?'PASS':'FAIL'}</span><div class="min-w-0 flex-1 text-sm text-zinc-300"><p>${why}</p>${extra.map((t,i)=>html`<p key=${i} class="mt-1 text-zinc-400">${t}</p>`)}<p class="mt-1 text-xs text-zinc-500">${'Longest losing streak '+run.ms+' · days traded '+run.days+' · best day '+usd(run.best)}</p></div></div>
+     <${Chart} P=${P} run=${run} paths=${mc.paths}/>
+     <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-500"><span><b class="text-amber-400">━</b> active run</span><span><b class="text-emerald-400">━</b> passing paths</span><span><b class="text-red-400">━</b> breached paths</span><span><b class="text-slate-400">━</b> unfinished paths</span></div>
+    <//>
+    <${Studio} P=${P}/>
+    <p class="text-xs leading-relaxed text-zinc-500 max-w-[90ch]">Model assumptions: independent trades with a fixed win rate, dollar risk fixed on the starting balance, no spread, slippage or commission. Daily loss is measured on closed P&L per trading day. The trailing floor follows the highest end-of-day equity minus the drawdown amount and locks at the starting balance. Educational tool, not financial advice.</p>
+   </div>
+  </div>
+ </div>`;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${App}/>`);
+</script>
+</body>
+</html>

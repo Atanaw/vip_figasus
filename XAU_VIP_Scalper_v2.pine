@@ -1,0 +1,174 @@
+//@version=5
+indicator("XAU/USD VIP Scalper v2: Sweep + FVG | Prop Risk HUD", shorttitle="XAU VIP v2", overlay=true, max_boxes_count=100, max_lines_count=100, max_labels_count=100)
+
+// ═════════════════════════════════════════════════════════════
+// INPUTS
+// ═════════════════════════════════════════════════════════════
+gAcc = "Prop Account & Risk"
+gSes = "Session Filter (Europe/London)"
+gSig = "Sweep + FVG Logic"
+gLvl = "Levels (VIP TP1-TP3)"
+gGate = "Validation Gate"
+gAlt = "VIP / Telegram Alerts"
+
+accountBalance = input.float(100000, "Prop Account Balance ($)", minval=1000, step=1000, group=gAcc)
+riskPercent    = input.float(0.5, "Risk Per Trade (%)", minval=0.01, maxval=5.0, step=0.05, group=gAcc)
+contractMult   = input.float(100.0, "Gold Contract Multiplier ($ per $1.00 move per 1.00 lot)", minval=1.0, group=gAcc)
+roundDown      = input.bool(true, "Round lot size DOWN (never exceed risk)", group=gAcc)
+showHud        = input.bool(true, "Show Prop Risk HUD", group=gAcc)
+
+useSession   = input.bool(true, "Restrict to Killzones", group=gSes)
+londonWindow = input.session("0800-1030", "London Open Killzone", group=gSes)
+nyWindow     = input.session("1300-1600", "New York Open Killzone", group=gSes)
+shadeSession = input.bool(true, "Shade active killzones", group=gSes)
+
+sweepLookback  = input.int(15, "Swing Lookback (bars)", minval=3, maxval=100, group=gSig)
+minGap         = input.float(0.80, "Min FVG Size ($)", minval=0.0, step=0.05, group=gSig)
+requireImpulse = input.bool(true, "Middle FVG candle must be impulsive", group=gSig)
+cooldownBars   = input.int(3, "Cooldown between signals (bars)", minval=0, group=gSig)
+
+slBuffer = input.float(0.60, "SL Spread Buffer ($)", minval=0.0, step=0.05, group=gLvl)
+tp1R     = input.float(1.0, "TP1 (R multiple)", minval=0.25, step=0.25, group=gLvl)
+tp2R     = input.float(1.75, "TP2 (R multiple)", minval=0.5, step=0.25, group=gLvl)
+rrMult   = input.float(2.5, "TP3 / Final Risk:Reward (R multiple)", minval=0.75, step=0.25, group=gLvl)
+boxBars  = input.int(15, "Box / Line Length (bars)", minval=3, maxval=100, group=gLvl)
+
+minStop      = input.float(1.0, "Gate: min stop distance ($)", minval=0.1, step=0.1, group=gGate)
+maxStop      = input.float(8.0, "Gate: max stop distance ($)", minval=0.5, step=0.5, group=gGate)
+maxPerDay    = input.int(3, "Gate: max signals per London day", minval=1, group=gGate)
+
+sendAlerts  = input.bool(true, "Send alert() payload on each valid setup", group=gAlt)
+alertSymbol = input.string("XAUUSD", "Broker symbol in payload (e.g. XAUUSD, GOLD)", group=gAlt)
+
+// ═════════════════════════════════════════════════════════════
+// HELPERS
+// ═════════════════════════════════════════════════════════════
+f2(x) => str.tostring(x, "0.00")
+
+dollarRisk = accountBalance * (riskPercent / 100)
+
+calcLots(stopDist) =>
+    raw  = stopDist > 0 ? dollarRisk / (stopDist * contractMult) : 0.0
+    lots = roundDown ? math.floor(raw * 100) / 100 : math.round(raw * 100) / 100
+    math.max(lots, 0.01)
+
+// Validation layer: geometry + stop-size sanity. A setup that fails is dropped, never alerted.
+validSetup(isBuy, entry, sl, t1, t2, t3, stopDist) =>
+    ordered = isBuy ? (sl < entry and entry < t1 and t1 < t2 and t2 < t3) : (sl > entry and entry > t1 and t1 > t2 and t2 > t3)
+    ordered and stopDist >= minStop and stopDist <= maxStop
+
+// Human-readable VIP block (fixed field order) + one-line JSON for machine parsers
+vipMessage(isBuy, zLo, zHi, entry, sl, t1, t2, t3, lots, id) =>
+    d = isBuy ? "BUY" : "SELL"
+    txt = "Asset: " + alertSymbol + "\nDirection: " + d + "\nEntry: " + f2(zLo) + " - " + f2(zHi) + "\nStop Loss: " + f2(sl) + "\nTake Profit 1: " + f2(t1) + "\nTake Profit 2: " + f2(t2) + "\nTake Profit 3: " + f2(t3) + "\nRisk Note: " + str.tostring(riskPercent, "0.00") + "% risk, " + f2(lots) + " lots. Secure profit at TP1. Skip if TP1 trades before entry fills."
+    js = '{"v":1,"id":"' + id + '","symbol":"' + alertSymbol + '","side":"' + d + '","type":"LIMIT","entry":' + f2(entry) + ',"zone":[' + f2(zLo) + ',' + f2(zHi) + '],"sl":' + f2(sl) + ',"tp":[' + f2(t1) + ',' + f2(t2) + ',' + f2(t3) + '],"lots":' + f2(lots) + ',"risk_pct":' + str.tostring(riskPercent, "0.00") + '}'
+    txt + "\n" + js
+
+drawSetup(isBuy, entry, sl, t1, t2, t3, lots, stopDist) =>
+    x = bar_index
+    r = bar_index + boxBars
+    box.new(x, isBuy ? t3 : entry, r, isBuy ? entry : t3, border_color=na, bgcolor=color.new(color.green, 82))
+    box.new(x, isBuy ? entry : sl, r, isBuy ? sl : entry, border_color=na, bgcolor=color.new(color.red, 80))
+    line.new(x, entry, r, entry, color=color.gray, style=line.style_dashed)
+    line.new(x, sl, r, sl, color=color.red, width=2)
+    line.new(x, t1, r, t1, color=color.new(color.green, 40), style=line.style_dotted)
+    line.new(x, t2, r, t2, color=color.new(color.green, 20))
+    line.new(x, t3, r, t3, color=color.green, width=2)
+    label.new(x, isBuy ? low : high, (isBuy ? "BUY " : "SELL ") + f2(lots) + " lots\nEntry " + f2(entry) + "\nSL " + f2(sl) + "\nTP1 " + f2(t1) + " | TP2 " + f2(t2) + "\nTP3 " + f2(t3) + "\nStop $" + f2(stopDist),
+         style=isBuy ? label.style_label_up : label.style_label_down, color=color.new(isBuy ? color.green : color.red, 10), textcolor=color.white, size=size.small)
+
+// ═════════════════════════════════════════════════════════════
+// SESSION + DAILY COUNTER
+// ═════════════════════════════════════════════════════════════
+inLondon  = not na(time(timeframe.period, londonWindow, "Europe/London"))
+inNY      = not na(time(timeframe.period, nyWindow, "Europe/London"))
+sessionOK = not useSession or inLondon or inNY
+bgcolor(shadeSession and useSession and sessionOK ? color.new(color.blue, 94) : na)
+
+newDay = ta.change(dayofyear(time, "Europe/London")) != 0
+var int sigToday   = 0
+var int rejected   = 0
+var int lastSigBar = -1000
+if newDay
+    sigToday := 0
+
+// ═════════════════════════════════════════════════════════════
+// SWEEP + FVG (levels measured before the 3-bar window → no repaint)
+// ═════════════════════════════════════════════════════════════
+swingLow  = ta.lowest(low, sweepLookback)[3]
+swingHigh = ta.highest(high, sweepLookback)[3]
+bullSweep = (low < swingLow and close > swingLow) or (low[1] < swingLow and close[1] > swingLow) or (low[2] < swingLow and close[2] > swingLow)
+bearSweep = (high > swingHigh and close < swingHigh) or (high[1] > swingHigh and close[1] < swingHigh) or (high[2] > swingHigh and close[2] < swingHigh)
+extLow  = ta.lowest(low, 3)
+extHigh = ta.highest(high, 3)
+
+bullFVG = low > high[2] and (low - high[2]) >= minGap and (not requireImpulse or close[1] > open[1])
+bearFVG = high < low[2] and (low[2] - high) >= minGap and (not requireImpulse or close[1] < open[1])
+
+canSignal = barstate.isconfirmed and sessionOK and (bar_index - lastSigBar > cooldownBars) and sigToday < maxPerDay
+isBuy     = bullSweep and bullFVG
+isSell    = bearSweep and bearFVG and not isBuy
+rawSetup  = canSignal and (isBuy or isSell)
+
+// ═════════════════════════════════════════════════════════════
+// LEVELS (single code path for both directions)
+// ═════════════════════════════════════════════════════════════
+dir    = isBuy ? 1 : -1
+entry  = isBuy ? low : high
+sl     = isBuy ? extLow - slBuffer : extHigh + slBuffer
+stopD  = math.abs(entry - sl)
+tp1    = entry + dir * stopD * tp1R
+tp2    = entry + dir * stopD * tp2R
+tp3    = entry + dir * stopD * rrMult
+zLo    = isBuy ? high[2] : high
+zHi    = isBuy ? low : low[2]
+
+validNow  = rawSetup and validSetup(isBuy, entry, sl, tp1, tp2, tp3, stopD)
+buySignal  = validNow and isBuy
+sellSignal = validNow and not isBuy
+
+var float lastLots = na
+var float lastStop = na
+var string lastDir = "-"
+
+if rawSetup and not validNow
+    rejected += 1
+
+if validNow
+    lots = calcLots(stopD)
+    lastSigBar := bar_index
+    sigToday   += 1
+    lastLots   := lots
+    lastStop   := stopD
+    lastDir    := isBuy ? "BUY" : "SELL"
+    drawSetup(isBuy, entry, sl, tp1, tp2, tp3, lots, stopD)
+    if sendAlerts
+        alert(vipMessage(isBuy, zLo, zHi, entry, sl, tp1, tp2, tp3, lots, alertSymbol + "-" + str.tostring(time)), alert.freq_once_per_bar_close)
+
+// ═════════════════════════════════════════════════════════════
+// PROP RISK HUD
+// ═════════════════════════════════════════════════════════════
+var table hud = table.new(position.top_right, 2, 8, bgcolor=color.new(#0d1117, 10), border_color=color.new(color.gray, 60), border_width=1, frame_color=color.new(color.gray, 50), frame_width=1)
+
+hudRow(r, k, v, c, sz) =>
+    table.cell(hud, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
+    table.cell(hud, 1, r, v, text_color=c, text_size=sz, text_halign=text.align_right)
+
+if showHud and barstate.islast
+    table.cell(hud, 0, 0, "PROP RISK HUD", text_color=color.white, bgcolor=color.new(color.orange, 20), text_size=size.small)
+    table.cell(hud, 1, 0, alertSymbol, text_color=color.white, bgcolor=color.new(color.orange, 20), text_size=size.small)
+    hudRow(1, "Account Size", "$" + str.tostring(accountBalance, "#,###"), color.white, size.small)
+    hudRow(2, "Risk / Trade", str.tostring(riskPercent, "0.00") + "%  ($" + str.tostring(dollarRisk, "#,###.00") + ")", color.white, size.small)
+    hudRow(3, "Latest Setup", lastDir, lastDir == "BUY" ? color.lime : lastDir == "SELL" ? color.red : color.gray, size.small)
+    hudRow(4, "Rec. Lot Size", na(lastLots) ? "-" : f2(lastLots) + " lots", color.yellow, size.normal)
+    hudRow(5, "Stop Distance", na(lastStop) ? "-" : "$" + f2(lastStop), color.white, size.small)
+    hudRow(6, "Signals Today", str.tostring(sigToday) + " / " + str.tostring(maxPerDay), sigToday >= maxPerDay ? color.orange : color.white, size.small)
+    hudRow(7, "Gate Rejects", str.tostring(rejected), rejected > 0 ? color.orange : color.gray, size.small)
+
+// ═════════════════════════════════════════════════════════════
+// ALERT CONDITIONS (static text, for the classic alert dialog)
+// For the full VIP/JSON payload create ONE alert → Condition: this indicator →
+// "Any alert() function call" → Once Per Bar Close.
+// ═════════════════════════════════════════════════════════════
+alertcondition(buySignal, "XAU Buy Setup", "XAU/USD BUY setup confirmed (sweep + bullish FVG). See chart label for levels and lot size.")
+alertcondition(sellSignal, "XAU Sell Setup", "XAU/USD SELL setup confirmed (sweep + bearish FVG). See chart label for levels and lot size.")
