@@ -39,6 +39,7 @@ VAL = ("2025-01-01", "2026-12-04")
 TP_R = (1.0, 1.75)            # TP1 / TP2 in R; TP3 = rr (calibrated)
 COOLDOWN, MAX_PER_DAY = 3, 3  # same defaults as the Pine script
 LON_WIN, NY_WIN = (480, 630), (780, 960)  # 08:00-10:30 and 13:00-16:00 London, minutes of day
+NYC_WIN = (480, 660)                       # 08:00-11:00 New York clock (= 13:00-16:00 London most of the year)
 
 GRID = dict(lookback=[10, 15, 30], gap=[0.10, 0.25, 0.50], buf=[0.10, 0.25], rr=[2.0, 2.5, 3.0])
 GRID_QUICK = dict(lookback=[15], gap=[0.25], buf=[0.25], rr=[2.0, 2.5])
@@ -264,8 +265,13 @@ def run_tf(tf: str, df: pd.DataFrame, a) -> tuple[dict, pd.DataFrame, pd.DataFra
     atrv = wilder_atr(h, l, c)
     mins = idx.hour * 60 + idx.minute
     if m <= 60:
-        sess = ((mins >= LON_WIN[0]) & (mins < LON_WIN[1])) | ((mins >= NY_WIN[0]) & (mins < NY_WIN[1]))
-        sess = np.asarray(sess)
+        if a.ny_clock == "newyork":   # real New York clock, DST-aware (matches the Pine default)
+            ni = idx.tz_convert("America/New_York")
+            nmins = np.asarray(ni.hour * 60 + ni.minute)
+            ny = (nmins >= NYC_WIN[0]) & (nmins < NYC_WIN[1])
+        else:                          # fixed 13:00-16:00 London
+            ny = (np.asarray(mins) >= NY_WIN[0]) & (np.asarray(mins) < NY_WIN[1])
+        sess = ((np.asarray(mins) >= LON_WIN[0]) & (np.asarray(mins) < LON_WIN[1])) | ny
     else:
         sess = np.ones(len(df), bool)  # killzones are intraday windows: not applicable on 4H / 1D bars
     day_id = idx.normalize().asi8
@@ -393,6 +399,8 @@ def main():
     ap.add_argument("--expect-login", type=int, default=None)
     ap.add_argument("--spread", type=float, default=0.30)
     ap.add_argument("--slip", type=float, default=0.10)
+    ap.add_argument("--ny-clock", choices=["newyork", "london"], default="newyork",
+                    help="NY killzone follows the New York clock (DST-aware, default) or a fixed 13:00-16:00 London")
     ap.add_argument("--risk", type=float, default=0.5)
     ap.add_argument("--daily-limit", type=float, default=5.0)
     ap.add_argument("--max-dd", type=float, default=10.0)

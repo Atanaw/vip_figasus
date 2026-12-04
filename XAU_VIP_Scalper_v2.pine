@@ -5,7 +5,7 @@ indicator("XAU/USD VIP Scalper v2: Sweep + FVG | Prop Risk HUD", shorttitle="XAU
 // INPUTS
 // ═════════════════════════════════════════════════════════════
 gAcc = "Prop Account & Risk"
-gSes = "Session Filter (Europe/London)"
+gSes = "Session Filter (real market clocks)"
 gSig = "Sweep + FVG Logic"
 gLvl = "Levels (VIP TP1-TP3)"
 gGate = "Validation Gate"
@@ -18,9 +18,11 @@ roundDown      = input.bool(true, "Round lot size DOWN (never exceed risk)", gro
 showHud        = input.bool(true, "Show Prop Risk HUD", group=gAcc)
 
 useSession   = input.bool(true, "Restrict to Killzones", group=gSes)
-londonWindow = input.session("0800-1030", "London Open Killzone", group=gSes)
-nyWindow     = input.session("1300-1600", "New York Open Killzone", group=gSes)
-shadeSession = input.bool(true, "Shade active killzones", group=gSes)
+londonWindow = input.session("0800-1030", "London Open Killzone (London time)", group=gSes)
+nyMode       = input.string("New York clock (DST-aware)", "New York window follows", options=["New York clock (DST-aware)", "London clock (fixed)"], group=gSes)
+nyWindowNY   = input.session("0800-1100", "NY Killzone (New York time, = 13:00-16:00 London most of the year)", group=gSes)
+nyWindowLon  = input.session("1300-1600", "NY Killzone if 'London clock (fixed)' is chosen (London time)", group=gSes)
+shadeSession = input.bool(true, "Shade killzones (London = blue, New York = orange)", group=gSes)
 
 sweepLookback  = input.int(15, "Swing Lookback (bars)", minval=3, maxval=100, group=gSig)
 minGap         = input.float(0.80, "Min FVG Size ($)", minval=0.0, step=0.05, group=gSig)
@@ -80,10 +82,13 @@ drawSetup(isBuy, entry, sl, t1, t2, t3, lots, stopDist) =>
 // ═════════════════════════════════════════════════════════════
 // SESSION + DAILY COUNTER
 // ═════════════════════════════════════════════════════════════
+// Windows are evaluated on each bar's OPEN time, in the market's own clock (DST handled by TradingView),
+// so they do not depend on the timezone your chart axis is set to.
+nyUseNY   = nyMode == "New York clock (DST-aware)"
 inLondon  = not na(time(timeframe.period, londonWindow, "Europe/London"))
-inNY      = not na(time(timeframe.period, nyWindow, "Europe/London"))
+inNY      = not na(time(timeframe.period, nyUseNY ? nyWindowNY : nyWindowLon, nyUseNY ? "America/New_York" : "Europe/London"))
 sessionOK = not useSession or inLondon or inNY
-bgcolor(shadeSession and useSession and sessionOK ? color.new(color.blue, 94) : na)
+bgcolor(shadeSession and useSession ? (inLondon ? color.new(color.blue, 90) : inNY ? color.new(color.orange, 90) : na) : na)
 
 dayKey = year(time, "Europe/London") * 10000 + month(time, "Europe/London") * 100 + dayofmonth(time, "Europe/London")
 newDay = dayKey != nz(dayKey[1], dayKey)
@@ -149,7 +154,7 @@ if validNow
 // ═════════════════════════════════════════════════════════════
 // PROP RISK HUD
 // ═════════════════════════════════════════════════════════════
-var table hud = table.new(position.top_right, 2, 8, bgcolor=color.new(#0d1117, 10), border_color=color.new(color.gray, 60), border_width=1, frame_color=color.new(color.gray, 50), frame_width=1)
+var table hud = table.new(position.top_right, 2, 11, bgcolor=color.new(#0d1117, 10), border_color=color.new(color.gray, 60), border_width=1, frame_color=color.new(color.gray, 50), frame_width=1)
 
 hudRow(r, k, v, c) =>
     table.cell(hud, 0, r, k, text_color=color.silver, text_size=size.small, text_halign=text.align_left)
@@ -166,6 +171,9 @@ if showHud and barstate.islast
     hudRow(5, "Stop Distance", na(lastStop) ? "-" : "$" + f2(lastStop), color.white)
     hudRow(6, "Signals Today", str.tostring(sigToday) + " / " + str.tostring(maxPerDay), sigToday >= maxPerDay ? color.orange : color.white)
     hudRow(7, "Gate Rejects", str.tostring(rejected), rejected > 0 ? color.orange : color.gray)
+    hudRow(8, "London time now", str.format_time(timenow, "HH:mm", "Europe/London"), color.white)
+    hudRow(9, "New York time now", str.format_time(timenow, "HH:mm", "America/New_York"), color.white)
+    hudRow(10, "Killzone (last bar)", inLondon ? "London" : inNY ? "New York" : "Outside", inLondon ? color.aqua : inNY ? color.orange : color.gray)
 
 // ═════════════════════════════════════════════════════════════
 // ALERT CONDITIONS (static text, for the classic alert dialog)
